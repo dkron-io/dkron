@@ -8,7 +8,7 @@ require (
 	github.com/fluent/fluent-logger-golang v1.10.2
 	github.com/fullstorydev/grpcurl v1.9.4
 	github.com/gin-contrib/cors v1.7.9
-	github.com/gin-contrib/expvar v1.0.6
+	github.com/gin-contrib/expvar v1.0.8
 	github.com/gin-gonic/gin v1.12.0
 	github.com/hashicorp/go-discover v1.5.0
 	github.com/hashicorp/go-hclog v1.6.3
@@ -251,4 +251,4 @@ require (
 	sigs.k8s.io/yaml v1.2.0 // indirect
 )
 
-go 1.26.0
+go 1.26.10
