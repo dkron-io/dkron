@@ -89,15 +89,17 @@ func (grpcc *GRPCClient) ExecutionDone(addr string, execution *Execution) error 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			time.Sleep(retryBackoff(attempt, initialInterval, maxInterval))
-		}
-
-		// Keep an explicit non-empty addr on the first attempt so a caller can
-		// still hit a known (possibly stale) server. Re-resolve whenever the
-		// target is empty, and on every retry after a retryable/not-leader error.
-		if target == "" || attempt > 0 {
-			if leader := grpcc.currentLeaderAddr(); leader != "" {
-				target = leader
+			// Server agents (Raft or test leaderFn) must re-resolve on every
+			// retry, including to "" so a missing leader backs off instead of
+			// redialing a paused/dead stale target. Non-server agents keep the
+			// explicit rpcServer addr because Leader() is always empty.
+			if grpcc.canResolveLeader() {
+				target = grpcc.currentLeaderAddr()
 			}
+		} else if target == "" {
+			// Keep an explicit non-empty addr on the first attempt so a caller
+			// can still hit a known (possibly stale) server.
+			target = grpcc.currentLeaderAddr()
 		}
 
 		if target == "" {
@@ -133,6 +135,10 @@ func (grpcc *GRPCClient) currentLeaderAddr() string {
 		return ""
 	}
 	return string(grpcc.agent.Leader())
+}
+
+func (grpcc *GRPCClient) canResolveLeader() bool {
+	return grpcc.agent != nil && (grpcc.agent.raft != nil || grpcc.agent.leaderFn != nil)
 }
 
 func (grpcc *GRPCClient) executionDoneAttempt(addr string, execution *Execution) error {
