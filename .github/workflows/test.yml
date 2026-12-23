@@ -33,6 +33,7 @@ jobs:
               uses: actions/setup-go@v6
               with:
                   go-version: '1.26.x'
+                  check-latest: true
               id: go
 
             - name: Check out code into the Go module directory
