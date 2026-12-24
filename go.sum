@@ -225,8 +225,8 @@ github.com/fullstorydev/grpcurl v1.9.4/go.mod h1:XSwqtBookFHuhG8guCuQUZJ4Pq0bDuF
 github.com/gabriel-vasile/mimetype v1.4.16 h1:5izNFuvA37st1dDRAcA7TtmngBmRgiIPDmTtiEvjx1E=
 github.com/gabriel-vasile/mimetype v1.4.16/go.mod h1:3oFFwxX8kTklZwzIl2aQEDZT0lKY8xH92ST88bAwba4=
 github.com/ghodss/yaml v1.0.0/go.mod h1:4dBDuWmgqj2HViK6kFavaiC9ZROes6MMH2rRYeMEF04=
-github.com/gin-contrib/cors v1.7.9 h1:69rz5YU6PW7XlQ4VPXacl77ldFiUvR0E0bmEqmbq86w=
-github.com/gin-contrib/cors v1.7.9/go.mod h1:KTqiTA5HzlWPgVz7p4tolzAuptzGO7DEJn/CbklG0nU=
+github.com/gin-contrib/cors v1.7.12 h1:WuCiIUi0ZLjYiFUqP+/5bHYMtjzSeIVvs7jw2qBkmLc=
+github.com/gin-contrib/cors v1.7.12/go.mod h1:oNYQEiPpOdET8sYXxQPqXMoU7HJv4frcm8br19plLNU=
 github.com/gin-contrib/expvar v1.0.6 h1:ThFcYt3nk5mPKZDwCx0fq14eH/tVCN3cgt/95Zb4Vyk=
 github.com/gin-contrib/expvar v1.0.6/go.mod h1:AJnENmccjWyMBk3zgAIbcS/P9TI+xK2Hwft/CyjlYnE=
 github.com/gin-contrib/sse v1.1.2 h1:MU2fgl1RrdYTMcgJLtz2kJF+vPg3xrqaaKfUUU18tCo=
