@@ -352,7 +352,8 @@ When updating Go version in workflow:
    ```yaml
    - uses: actions/setup-go@v6
      with:
-       go-version: '1.26.1'  # Update this
+       go-version: '1.26.x'  # Update this
+       check-latest: true
    ```
 
 2. Test locally with the same version:
