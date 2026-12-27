@@ -2,16 +2,29 @@ package http
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	types "github.com/distribworks/dkron/v4/gen/proto/types/v1"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestServer() *httptest.Server {
@@ -102,62 +115,253 @@ func TestExecute(t *testing.T) {
 	}
 }
 
-// Note: badssl.com was meant for _manual_ testing. Maybe these tests should be disabled by default.
-func TestNoVerifyPeer(t *testing.T) {
-	pa := &types.ExecuteRequest{
-		JobName: "testJob",
-		Config: map[string]string{
-			"method":          "GET",
-			"url":             "https://self-signed.badssl.com/",
-			"expectCode":      "200",
-			"debug":           "true",
-			"tlsNoVerifyPeer": "true",
+func generateTestCA(t *testing.T, commonName string) (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName: commonName,
 		},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
 	}
-	http := New()
-	output, _ := http.Execute(pa, nil)
-	fmt.Println(string(output.Output))
-	fmt.Println(output.Error)
-	assert.Equal(t, "", output.Error)
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	return cert, key, certPEM
+}
+
+func generateSignedCert(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, tmpl *x509.Certificate) (tls.Certificate, []byte, []byte) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+	require.NoError(t, err)
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err)
+
+	return tlsCert, certPEM, keyPEM
+}
+
+func writeTestPEMFile(t *testing.T, dir, name string, data []byte) string {
+	t.Helper()
+
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path
+}
+
+func TestNoVerifyPeer(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer ts.Close()
+
+	t.Run("succeeds with tlsNoVerifyPeer", func(t *testing.T) {
+		pa := &types.ExecuteRequest{
+			JobName: "testJob",
+			Config: map[string]string{
+				"method":          "GET",
+				"url":             ts.URL,
+				"expectCode":      "200",
+				"debug":           "true",
+				"tlsNoVerifyPeer": "true",
+			},
+		}
+		executor := New()
+		output, _ := executor.Execute(pa, nil)
+		assert.Empty(t, output.Error)
+		assert.NotContains(t, string(output.Output), "Warning:")
+	})
+
+	t.Run("fails without tlsNoVerifyPeer", func(t *testing.T) {
+		pa := &types.ExecuteRequest{
+			JobName: "testJob",
+			Config: map[string]string{
+				"method":     "GET",
+				"url":        ts.URL,
+				"expectCode": "200",
+			},
+		}
+		executor := New()
+		output, _ := executor.Execute(pa, nil)
+		assert.NotEmpty(t, output.Error)
+	})
 }
 
 func TestClientSSLCert(t *testing.T) {
-	// client certs: https://badssl.com/download/
-	pa := &types.ExecuteRequest{
-		JobName: "testJob",
-		Config: map[string]string{
-			"method":                "GET",
-			"url":                   "https://client.badssl.com/",
-			"expectCode":            "200",
-			"debug":                 "true",
-			"tlsCertificateFile":    "testdata/badssl.com-client.pem",
-			"tlsCertificateKeyFile": "testdata/badssl.com-client-key-decrypted.pem",
+	tmpDir := t.TempDir()
+
+	serverCACert, serverCAKey, serverCAPEM := generateTestCA(t, "dkron-test-server-ca")
+	serverCert, _, _ := generateSignedCert(t, serverCACert, serverCAKey, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject: pkix.Name{
+			CommonName: "localhost",
 		},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		DNSNames:              []string{"localhost"},
+	})
+
+	clientCACert, clientCAKey, clientCAPEM := generateTestCA(t, "dkron-test-client-ca")
+	_, clientCertPEM, clientKeyPEM := generateSignedCert(t, clientCACert, clientCAKey, &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject: pkix.Name{
+			CommonName: "dkron-test-client",
+		},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+	})
+
+	serverCAFile := writeTestPEMFile(t, tmpDir, "server-ca.pem", serverCAPEM)
+	clientCertFile := writeTestPEMFile(t, tmpDir, "client.pem", clientCertPEM)
+	clientKeyFile := writeTestPEMFile(t, tmpDir, "client-key.pem", clientKeyPEM)
+
+	clientCAPool := x509.NewCertPool()
+	require.True(t, clientCAPool.AppendCertsFromPEM(clientCAPEM))
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ts.TLS = &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    clientCAPool,
 	}
-	http := New()
-	output, _ := http.Execute(pa, nil)
-	fmt.Println(string(output.Output))
-	fmt.Println(output.Error)
-	assert.Equal(t, "", output.Error)
+	ts.StartTLS()
+	defer ts.Close()
+
+	t.Run("succeeds with valid client certificate", func(t *testing.T) {
+		pa := &types.ExecuteRequest{
+			JobName: "testJob",
+			Config: map[string]string{
+				"method":                "GET",
+				"url":                   ts.URL,
+				"expectCode":            "200",
+				"debug":                 "true",
+				"tlsCertificateFile":    clientCertFile,
+				"tlsCertificateKeyFile": clientKeyFile,
+				"tlsRootCAsFile":        serverCAFile,
+			},
+		}
+		executor := New()
+		output, _ := executor.Execute(pa, nil)
+		assert.Empty(t, output.Error)
+		assert.NotContains(t, string(output.Output), "Warning:")
+	})
+
+	t.Run("fails without client certificate", func(t *testing.T) {
+		pa := &types.ExecuteRequest{
+			JobName: "testJob",
+			Config: map[string]string{
+				"method":         "GET",
+				"url":            ts.URL,
+				"expectCode":     "200",
+				"tlsRootCAsFile": serverCAFile,
+			},
+		}
+		executor := New()
+		output, _ := executor.Execute(pa, nil)
+		assert.NotEmpty(t, output.Error)
+	})
 }
 
 func TestRootCA(t *testing.T) {
-	// untrusted root ca cert: https://badssl.com/certs/ca-untrusted-root.crt
-	pa := &types.ExecuteRequest{
-		JobName: "testJob",
-		Config: map[string]string{
-			"method":         "GET",
-			"url":            "https://untrusted-root.badssl.com/",
-			"expectCode":     "200",
-			"debug":          "true",
-			"tlsRootCAsFile": "testdata/badssl-ca-untrusted-root.crt",
+	tmpDir := t.TempDir()
+
+	caCert, caKey, caPEM := generateTestCA(t, "dkron-test-root-ca")
+	serverCert, _, _ := generateSignedCert(t, caCert, caKey, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject: pkix.Name{
+			CommonName: "localhost",
 		},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		DNSNames:              []string{"localhost"},
+	})
+
+	caFile := writeTestPEMFile(t, tmpDir, "root-ca.pem", caPEM)
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ts.TLS = &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
 	}
-	http := New()
-	output, _ := http.Execute(pa, nil)
-	fmt.Println(string(output.Output))
-	fmt.Println(output.Error)
-	assert.Equal(t, "", output.Error)
+	ts.StartTLS()
+	defer ts.Close()
+
+	t.Run("succeeds with custom root CA", func(t *testing.T) {
+		pa := &types.ExecuteRequest{
+			JobName: "testJob",
+			Config: map[string]string{
+				"method":         "GET",
+				"url":            ts.URL,
+				"expectCode":     "200",
+				"debug":          "true",
+				"tlsRootCAsFile": caFile,
+			},
+		}
+		executor := New()
+		output, _ := executor.Execute(pa, nil)
+		assert.Empty(t, output.Error)
+		assert.NotContains(t, string(output.Output), "Warning:")
+	})
+
+	t.Run("fails without custom root CA", func(t *testing.T) {
+		pa := &types.ExecuteRequest{
+			JobName: "testJob",
+			Config: map[string]string{
+				"method":     "GET",
+				"url":        ts.URL,
+				"expectCode": "200",
+			},
+		}
+		executor := New()
+		output, _ := executor.Execute(pa, nil)
+		assert.NotEmpty(t, output.Error)
+	})
 }
 
 // TestClientPoolMemoryLeak tests that the client pool doesn't grow unbounded
