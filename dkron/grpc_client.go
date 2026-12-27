@@ -9,6 +9,7 @@ import (
 
 	typesv1 "github.com/distribworks/dkron/v4/gen/proto/types/v1"
 	"github.com/hashicorp/go-metrics"
+	"github.com/hashicorp/raft"
 	"github.com/sirupsen/logrus"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"golang.org/x/net/context"
@@ -88,9 +89,27 @@ func (grpcc *GRPCClient) ExecutionDone(addr string, execution *Execution) error 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			time.Sleep(retryBackoff(attempt, initialInterval, maxInterval))
-			if leader := grpcc.agent.Leader(); leader != "" {
-				target = string(leader)
+			// Server agents (Raft or test leaderFn) must re-resolve on every
+			// retry, including to "" so a missing leader backs off instead of
+			// redialing a paused/dead stale target. Non-server agents keep the
+			// explicit rpcServer addr because Leader() is always empty.
+			if grpcc.canResolveLeader() {
+				target = grpcc.currentLeaderAddr()
 			}
+		} else if target == "" {
+			// Keep an explicit non-empty addr on the first attempt so a caller
+			// can still hit a known (possibly stale) server.
+			target = grpcc.currentLeaderAddr()
+		}
+
+		if target == "" {
+			lastErr = status.Error(codes.Unavailable, "no raft leader available")
+			grpcc.logger.WithError(lastErr).WithFields(logrus.Fields{
+				"attempt":        attempt + 1,
+				"total_attempts": maxRetries + 1,
+				"server_addr":    target,
+			}).Warn("grpc: ExecutionDone has no raft leader; retrying")
+			continue
 		}
 
 		lastErr = grpcc.executionDoneAttempt(target, execution)
@@ -109,6 +128,17 @@ func (grpcc *GRPCClient) ExecutionDone(addr string, execution *Execution) error 
 	}
 
 	return fmt.Errorf("grpc: ExecutionDone failed after %d attempts: %w", maxRetries+1, lastErr)
+}
+
+func (grpcc *GRPCClient) currentLeaderAddr() string {
+	if grpcc.agent == nil {
+		return ""
+	}
+	return string(grpcc.agent.Leader())
+}
+
+func (grpcc *GRPCClient) canResolveLeader() bool {
+	return grpcc.agent != nil && (grpcc.agent.raft != nil || grpcc.agent.leaderFn != nil)
 }
 
 func (grpcc *GRPCClient) executionDoneAttempt(addr string, execution *Execution) error {
@@ -164,12 +194,20 @@ func retryBackoff(attempt int, initialInterval, maxInterval time.Duration) time.
 }
 
 func isNotLeaderError(err error) bool {
-	if errors.Is(err, ErrNotLeader) {
+	if errors.Is(err, ErrNotLeader) ||
+		errors.Is(err, raft.ErrNotLeader) ||
+		errors.Is(err, raft.ErrLeadershipLost) {
 		return true
 	}
 
 	st, ok := status.FromError(err)
-	return ok && strings.Contains(st.Message(), ErrNotLeader.Error())
+	if !ok {
+		return false
+	}
+	msg := st.Message()
+	return strings.Contains(msg, ErrNotLeader.Error()) ||
+		strings.Contains(msg, raft.ErrNotLeader.Error()) ||
+		strings.Contains(msg, raft.ErrLeadershipLost.Error())
 }
 
 // GetJob calls GetJob gRPC method in the server
@@ -565,9 +603,23 @@ func (grpcc *GRPCClient) AgentRun(addr string, job *typesv1.Job, execution *type
 	return lastErr
 }
 
+// nonRetryableError marks an error that must not trigger AgentRun retries
+// (for example, an ExecutionDone failure after the remote job already started).
+type nonRetryableError struct {
+	err error
+}
+
+func (e *nonRetryableError) Error() string { return e.err.Error() }
+func (e *nonRetryableError) Unwrap() error { return e.err }
+
 // isRetryableError determines if an error is retryable
 func isRetryableError(err error) bool {
 	if err == nil {
+		return false
+	}
+
+	var nonRetryable *nonRetryableError
+	if errors.As(err, &nonRetryable) {
 		return false
 	}
 
@@ -630,7 +682,9 @@ func (grpcc *GRPCClient) agentRunAttempt(addr string, job *typesv1.Job, executio
 		if err == io.EOF {
 			addr := grpcc.agent.Leader()
 			if err := grpcc.ExecutionDone(string(addr), NewExecutionFromProto(execution)); err != nil {
-				return err
+				// The job already ran. Returning a retryable error would make
+				// AgentRun dispatch the same execution again.
+				return &nonRetryableError{err: fmt.Errorf("grpc: ExecutionDone failed after execution completed: %w", err)}
 			}
 			return nil
 		}
@@ -646,7 +700,9 @@ func (grpcc *GRPCClient) agentRunAttempt(addr string, job *typesv1.Job, executio
 
 			addr := grpcc.agent.Leader()
 			if err := grpcc.ExecutionDone(string(addr), NewExecutionFromProto(execution)); err != nil {
-				return err
+				// The remote execution has already started. Returning a retryable
+				// error would make AgentRun dispatch the same execution again.
+				return &nonRetryableError{err: fmt.Errorf("grpc: ExecutionDone failed after execution completed: %w", err)}
 			}
 			// The remote execution has already started and its failed result was recorded.
 			// Do not let the outer AgentRun retry loop dispatch the same execution again.

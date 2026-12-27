@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type executionDoneTestServer struct {
@@ -446,6 +447,277 @@ func TestExecutionDoneRetriesCurrentLeaderAfterNotLeaderResponse(t *testing.T) {
 	assert.True(t, stored.Success)
 }
 
+func TestExecutionDoneRetriesWhenInitialLeaderEmpty(t *testing.T) {
+	live := &executionDoneTestServer{}
+	liveAddr := startExecutionDoneTestServer(t, live)
+
+	var leaderCalls atomic.Int32
+	clientConfig := DefaultConfig()
+	clientConfig.AgentRunMaxRetries = 3
+	clientConfig.AgentRunRetryInitialInterval = 0
+	clientConfig.AgentRunRetryMaxInterval = 0
+	routingAgent := &Agent{
+		config: clientConfig,
+		leaderFn: func() raft.ServerAddress {
+			if leaderCalls.Add(1) < 3 {
+				return ""
+			}
+			return raft.ServerAddress(liveAddr)
+		},
+	}
+	client := NewGRPCClient(nil, routingAgent, getTestLogger())
+
+	execution := &Execution{
+		JobName:    "empty-leader-recovery",
+		NodeName:   "ephemeral-agent",
+		StartedAt:  time.Now().UTC().Add(-time.Minute),
+		FinishedAt: time.Now().UTC(),
+		Success:    true,
+		Group:      time.Now().UnixNano(),
+		Attempt:    1,
+	}
+
+	require.NoError(t, client.ExecutionDone("", execution))
+	assert.Equal(t, int32(1), live.calls.Load())
+	assert.GreaterOrEqual(t, leaderCalls.Load(), int32(3))
+}
+
+func TestExecutionDonePersistentEmptyLeaderReturnsUnavailable(t *testing.T) {
+	clientConfig := DefaultConfig()
+	clientConfig.AgentRunMaxRetries = 2
+	clientConfig.AgentRunRetryInitialInterval = 0
+	clientConfig.AgentRunRetryMaxInterval = 0
+
+	var leaderCalls atomic.Int32
+	routingAgent := &Agent{
+		config: clientConfig,
+		leaderFn: func() raft.ServerAddress {
+			leaderCalls.Add(1)
+			return ""
+		},
+	}
+	client := NewGRPCClient(nil, routingAgent, getTestLogger())
+
+	execution := &Execution{
+		JobName:    "empty-leader-persistent",
+		NodeName:   "ephemeral-agent",
+		StartedAt:  time.Now().UTC().Add(-time.Minute),
+		FinishedAt: time.Now().UTC(),
+		Success:    true,
+		Group:      time.Now().UnixNano(),
+		Attempt:    1,
+	}
+
+	err := client.ExecutionDone("", execution)
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.True(t, isRetryableError(err))
+	assert.Contains(t, err.Error(), "no raft leader available")
+	assert.Equal(t, int32(clientConfig.AgentRunMaxRetries+1), leaderCalls.Load())
+}
+
+func TestGRPCExecutionDoneForwardEmptyLeaderReturnsUnavailable(t *testing.T) {
+	clientConfig := DefaultConfig()
+	clientConfig.AgentRunMaxRetries = 1
+	clientConfig.AgentRunRetryInitialInterval = time.Second
+	clientConfig.AgentRunRetryMaxInterval = time.Second
+
+	agent := &Agent{
+		config:     clientConfig,
+		isLeaderFn: func() bool { return false },
+		leaderFn:   func() raft.ServerAddress { return "" },
+	}
+	agent.GRPCClient = NewGRPCClient(nil, agent, getTestLogger())
+	server := &GRPCServer{
+		agent:  agent,
+		logger: getTestLogger(),
+	}
+
+	execution := &Execution{
+		JobName:    "forward-empty-leader",
+		NodeName:   "agent-1",
+		StartedAt:  time.Now().UTC().Add(-time.Minute),
+		FinishedAt: time.Now().UTC(),
+		Success:    true,
+		Group:      time.Now().UnixNano(),
+		Attempt:    1,
+	}
+
+	start := time.Now()
+	response, err := server.ExecutionDone(context.Background(), &typesv1.ExecutionDoneRequest{Execution: execution.ToProto()})
+	elapsed := time.Since(start)
+	require.Error(t, err)
+	assert.Nil(t, response)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.True(t, isRetryableError(err))
+	assert.Contains(t, err.Error(), "no raft leader available")
+	assert.Less(t, elapsed, time.Second)
+}
+
+func TestExecutionDoneRetriesAfterRaftLeadershipLost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "raft ErrNotLeader", err: raft.ErrNotLeader},
+		{name: "raft ErrLeadershipLost", err: raft.ErrLeadershipLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stale := &executionDoneTestServer{err: tc.err}
+			staleAddr := startExecutionDoneTestServer(t, stale)
+			live := &executionDoneTestServer{}
+			liveAddr := startExecutionDoneTestServer(t, live)
+
+			clientConfig := DefaultConfig()
+			clientConfig.AgentRunMaxRetries = 1
+			clientConfig.AgentRunRetryInitialInterval = 0
+			clientConfig.AgentRunRetryMaxInterval = 0
+			routingAgent := &Agent{
+				config: clientConfig,
+				leaderFn: func() raft.ServerAddress {
+					return raft.ServerAddress(liveAddr)
+				},
+			}
+			client := NewGRPCClient(nil, routingAgent, getTestLogger())
+
+			execution := &Execution{
+				JobName:    "raft-leadership-lost-recovery",
+				NodeName:   "ephemeral-agent",
+				StartedAt:  time.Now().UTC().Add(-time.Minute),
+				FinishedAt: time.Now().UTC(),
+				Success:    true,
+				Group:      time.Now().UnixNano(),
+				Attempt:    1,
+			}
+
+			require.NoError(t, client.ExecutionDone(staleAddr, execution))
+			assert.Equal(t, int32(1), stale.calls.Load())
+			assert.Equal(t, int32(1), live.calls.Load())
+		})
+	}
+}
+
+func TestExecutionDoneSkipsStaleDialWhenLeaderEmptyOnRetry(t *testing.T) {
+	stale := &executionDoneTestServer{err: ErrNotLeader}
+	staleAddr := startExecutionDoneTestServer(t, stale)
+	live := &executionDoneTestServer{}
+	liveAddr := startExecutionDoneTestServer(t, live)
+
+	var leaderCalls atomic.Int32
+	clientConfig := DefaultConfig()
+	clientConfig.AgentRunMaxRetries = 2
+	clientConfig.AgentRunRetryInitialInterval = 0
+	clientConfig.AgentRunRetryMaxInterval = 0
+	routingAgent := &Agent{
+		config: clientConfig,
+		leaderFn: func() raft.ServerAddress {
+			if leaderCalls.Add(1) == 1 {
+				return ""
+			}
+			return raft.ServerAddress(liveAddr)
+		},
+	}
+	client := NewGRPCClient(nil, routingAgent, getTestLogger())
+
+	execution := &Execution{
+		JobName:    "stale-then-empty-leader",
+		NodeName:   "ephemeral-agent",
+		StartedAt:  time.Now().UTC().Add(-time.Minute),
+		FinishedAt: time.Now().UTC(),
+		Success:    true,
+		Group:      time.Now().UnixNano(),
+		Attempt:    1,
+	}
+
+	require.NoError(t, client.ExecutionDone(staleAddr, execution))
+	assert.Equal(t, int32(1), stale.calls.Load())
+	assert.Equal(t, int32(1), live.calls.Load())
+	assert.GreaterOrEqual(t, leaderCalls.Load(), int32(2))
+}
+
+type completingAgentRunServer struct {
+	typesv1.UnimplementedAgentServiceServer
+	calls atomic.Int32
+}
+
+func (s *completingAgentRunServer) AgentRun(req *typesv1.AgentRunRequest, stream typesv1.AgentService_AgentRunServer) error {
+	s.calls.Add(1)
+	execution := req.Execution
+	if err := stream.Send(&typesv1.AgentRunStream{Execution: execution}); err != nil {
+		return err
+	}
+	execution.Success = true
+	return stream.Send(&typesv1.AgentRunStream{Execution: execution})
+}
+
+type setExecutionOKServer struct {
+	typesv1.UnimplementedDkronServer
+}
+
+func (s *setExecutionOKServer) SetExecution(context.Context, *typesv1.Execution) (*emptypb.Empty, error) {
+	return &emptypb.Empty{}, nil
+}
+
+func startAgentRunTestServer(t *testing.T, server typesv1.AgentServiceServer) string {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	grpcServer := grpc.NewServer()
+	typesv1.RegisterAgentServiceServer(grpcServer, server)
+	go func() {
+		_ = grpcServer.Serve(listener)
+	}()
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		_ = listener.Close()
+	})
+
+	return listener.Addr().String()
+}
+
+func TestAgentRunDoesNotRedispatchAfterExecutionDoneDialFailure(t *testing.T) {
+	worker := &completingAgentRunServer{}
+	workerAddr := startAgentRunTestServer(t, worker)
+	leader := &setExecutionOKServer{}
+	leaderAddr := startExecutionDoneTestServer(t, leader)
+
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadAddr := closed.Addr().String()
+	require.NoError(t, closed.Close())
+
+	var leaderCalls atomic.Int32
+	clientConfig := DefaultConfig()
+	clientConfig.AgentRunMaxRetries = 2
+	clientConfig.AgentRunRetryInitialInterval = 0
+	clientConfig.AgentRunRetryMaxInterval = 0
+	routingAgent := &Agent{
+		config: clientConfig,
+		leaderFn: func() raft.ServerAddress {
+			if leaderCalls.Add(1) == 1 {
+				return raft.ServerAddress(leaderAddr)
+			}
+			return raft.ServerAddress(deadAddr)
+		},
+	}
+	client := NewGRPCClient(nil, routingAgent, getTestLogger())
+
+	job := &typesv1.Job{Name: "completed-before-done-dial-failure"}
+	execution := &typesv1.Execution{
+		JobName:  job.Name,
+		NodeName: "worker-1",
+		Group:    time.Now().UnixNano(),
+		Attempt:  1,
+	}
+
+	err = client.AgentRun(workerAddr, job, execution)
+	require.Error(t, err)
+	assert.False(t, isRetryableError(err))
+	assert.Equal(t, int32(1), worker.calls.Load())
+	assert.Contains(t, err.Error(), "ExecutionDone failed after execution completed")
+}
+
 func TestIsRetryableError(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -520,6 +792,16 @@ func TestIsRetryableError(t *testing.T) {
 		{
 			name:     "non-retryable error",
 			err:      errors.New("some other error"),
+			expected: false,
+		},
+		{
+			name:     "nonRetryableError wrapping Unavailable",
+			err:      &nonRetryableError{err: status.Error(codes.Unavailable, "no raft leader available")},
+			expected: false,
+		},
+		{
+			name:     "nonRetryableError wrapping retryable substring",
+			err:      &nonRetryableError{err: errors.New("context deadline exceeded")},
 			expected: false,
 		},
 	}

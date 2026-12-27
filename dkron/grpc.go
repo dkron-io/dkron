@@ -195,6 +195,9 @@ func (grpcs *GRPCServer) ExecutionDone(ctx context.Context, execDoneReq *typesv1
 	// Forward the request to the leader in case current node is not the leader.
 	if !grpcs.agent.IsLeader() {
 		addr := grpcs.agent.Leader()
+		if addr == "" {
+			return nil, status.Error(codes.Unavailable, "no raft leader available")
+		}
 		if err := grpcs.agent.GRPCClient.ExecutionDone(string(addr), NewExecutionFromProto(execDoneReq.Execution)); err != nil {
 			if isNotLeaderError(err) || isRetryableError(err) {
 				return nil, status.Errorf(codes.Unavailable, "grpc: failed forwarding ExecutionDone to leader %q: %v", addr, err)
