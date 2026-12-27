@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { RJSFSchema } from '@rjsf/utils';
 import {
     buildExecutorConfigUiSchema,
     clearExecutorConfigEditorError,
@@ -6,10 +7,10 @@ import {
     toExecutorConfig,
     toSchemaFormData,
     validateExecutorConfigWithSchema,
-} from './ExecutorConfigInput';
+} from './executorConfigSchema';
 
 describe('executor config schema helpers', () => {
-    const schema = {
+    const schema: RJSFSchema = {
         type: 'object',
         required: ['url', 'retries'],
         properties: {

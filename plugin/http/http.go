@@ -75,7 +75,11 @@ func (s *HTTP) ConfigSchema() (string, error) {
     "timeout": {"type": "string", "title": "Timeout", "description": "Timeout in seconds."},
     "expectCode": {"type": "string", "title": "Expected status codes", "description": "Comma-separated HTTP status codes."},
     "expectBody": {"type": "string", "title": "Expected body pattern", "description": "Regular expression matched against the response body."},
-    "debug": {"type": "string", "title": "Debug", "enum": ["", "true"], "default": ""}
+    "debug": {"type": "string", "title": "Debug", "enum": ["", "true"], "default": ""},
+    "tlsNoVerifyPeer": {"type": "string", "title": "Skip TLS certificate verification", "enum": ["", "true", "false"], "default": ""},
+    "tlsRootCAsFile": {"type": "string", "title": "TLS root CA file"},
+    "tlsCertificateFile": {"type": "string", "title": "TLS client certificate file"},
+    "tlsCertificateKeyFile": {"type": "string", "title": "TLS client certificate key file"}
   }
 }`, nil
 }

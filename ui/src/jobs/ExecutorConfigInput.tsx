@@ -5,106 +5,26 @@ import FormHelperText from '@mui/material/FormHelperText';
 import Typography from '@mui/material/Typography';
 import { Form } from '@rjsf/mui';
 import validator from '@rjsf/validator-ajv8';
-import { RJSFSchema, UiSchema } from '@rjsf/utils';
+import { RJSFSchema } from '@rjsf/utils';
 import { InputHelperText, required, useInput } from 'react-admin';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { apiUrl, httpClient } from '../dataProvider';
 import { EDITOR_ERRORS_FIELD, StringMap, StringMapInput } from './StringMapInput';
+import {
+    buildExecutorConfigUiSchema,
+    clearExecutorConfigEditorError,
+    schemaEditorMode,
+    toExecutorConfig,
+    toSchemaFormData,
+    validateExecutorConfigWithSchema,
+} from './executorConfigSchema';
+
+export { buildExecutorConfigUiSchema, schemaEditorMode, toExecutorConfig, toSchemaFormData, validateExecutorConfigWithSchema } from './executorConfigSchema';
 
 type ExecutorPlugin = {
     id: string;
     name: string;
     schema?: RJSFSchema;
-};
-
-const isSecretKey = (key: string) => /(password|secret|token|private.?key|credential)/i.test(key);
-
-export const schemaEditorMode = (executor: string | undefined, plugins: ExecutorPlugin[]) => {
-    if (!executor) return 'json';
-    const plugin = plugins.find(candidate => candidate.name === executor || candidate.id === executor);
-    return plugin?.schema ? 'schema' : 'json';
-};
-
-export const clearExecutorConfigEditorError = (
-    setValue: ReturnType<typeof useFormContext>['setValue'],
-) => {
-    setValue(`${EDITOR_ERRORS_FIELD}.executor_config`, undefined, {
-        shouldDirty: false,
-        shouldTouch: false,
-        shouldValidate: false,
-    });
-};
-
-const parseSchemaValue = (value: unknown, propertySchema: RJSFSchema): unknown => {
-    if (typeof value !== 'string') {
-        return value;
-    }
-
-    const type = Array.isArray(propertySchema.type) ? propertySchema.type[0] : propertySchema.type;
-    if (type === 'boolean') {
-        if (value === 'true') return true;
-        if (value === 'false') return false;
-    }
-    if (type === 'number' || type === 'integer') {
-        const parsed = Number(value);
-        return Number.isNaN(parsed) ? value : parsed;
-    }
-    if (type === 'array' || type === 'object') {
-        try {
-            return JSON.parse(value);
-        } catch {
-            return value;
-        }
-    }
-    return value;
-};
-
-export const toSchemaFormData = (value: StringMap | undefined, schema: RJSFSchema) => {
-    const properties = (schema.properties || {}) as Record<string, RJSFSchema>;
-    return Object.entries(value || {}).reduce<Record<string, unknown>>((acc, [key, currentValue]) => {
-        acc[key] = parseSchemaValue(currentValue, properties[key] || {});
-        return acc;
-    }, {});
-};
-
-export const toExecutorConfig = (formData: Record<string, unknown> | undefined) =>
-    Object.entries(formData || {}).reduce<StringMap>((acc, [key, value]) => {
-        if (value === undefined || value === null) {
-            return acc;
-        }
-        if (typeof value === 'string') {
-            acc[key] = value;
-            return acc;
-        }
-        if (typeof value === 'boolean' || typeof value === 'number') {
-            acc[key] = String(value);
-            return acc;
-        }
-        acc[key] = JSON.stringify(value);
-        return acc;
-    }, {});
-
-export const validateExecutorConfigWithSchema = (value: StringMap | undefined, schema: RJSFSchema) => {
-    const formData = toSchemaFormData(value, schema);
-    const result = validator.validateFormData(formData, schema);
-    if (!result.errors.length) return undefined;
-
-    return result.errors
-        .map(error => error.stack || [error.property, error.message].filter(Boolean).join(' '))
-        .join('; ');
-};
-
-export const buildExecutorConfigUiSchema = (schema: RJSFSchema): UiSchema => {
-    const properties = (schema.properties || {}) as Record<string, RJSFSchema>;
-    return Object.keys(properties).reduce<UiSchema>((uiSchema, key) => {
-        if (isSecretKey(key)) {
-            uiSchema[key] = { 'ui:widget': 'password' };
-        }
-        return uiSchema;
-    }, {
-        'ui:submitButtonOptions': { norender: true },
-        'ui:globalOptions': { label: true },
-    });
 };
 
 const JsonExecutorConfigInput = () => (
@@ -199,7 +119,7 @@ export const ExecutorConfigInput = () => {
     const [metadataStatus, setMetadataStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
     const previousExecutor = useRef(executor);
     const executorConfigs = useRef<Record<string, StringMap>>({});
-    const { clearErrors, getValues, setValue, trigger } = useFormContext();
+    const { clearErrors, getValues, setError, setValue, trigger } = useFormContext();
 
     const selectedPlugin = plugins.find(plugin => plugin.name === executor || plugin.id === executor);
     const schema = selectedPlugin?.schema;
