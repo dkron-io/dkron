@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/armon/circbuf"
@@ -111,11 +112,17 @@ func (s *Shell) ExecuteImpl(args *dktypes.ExecuteRequest, cb dkplugin.StatusHelp
 		return nil, err
 	}
 
+	// mu guards the timeout and memory-limit flags and messages, which are
+	// written by the timer callback and the memory monitor goroutine and read
+	// after cmd.Wait().
+	var mu sync.Mutex
 	var jobTimeoutMessage string
 	var jobTimedOut bool
 
 	if jt != 0 {
 		slowTimer := time.AfterFunc(jt, func() {
+			mu.Lock()
+			defer mu.Unlock()
 			// Kill child process to avoid cmd.Wait()
 			err := processKill(cmd)
 			if err != nil {
@@ -161,6 +168,8 @@ func (s *Shell) ExecuteImpl(args *dktypes.ExecuteRequest, cb dkplugin.StatusHelp
 					
 					if totalMem > float64(memLimit) {
 						// Memory limit exceeded, kill the process
+						mu.Lock()
+						defer mu.Unlock()
 						err := processKill(cmd)
 						if err != nil {
 							memLimitExceededMessage = fmt.Sprintf("shell: Job '%s' memory usage (%.0f bytes) exceeding defined limit (%d bytes). SIGKILL returned error. Job may not have been killed", command, totalMem, memLimit)
@@ -188,15 +197,20 @@ func (s *Shell) ExecuteImpl(args *dktypes.ExecuteRequest, cb dkplugin.StatusHelp
 	// quit <- cmd.ProcessState.ExitCode()
 	// close(quit) // exit metric refresh goroutine after job is finished
 
-	if jobTimedOut {
-		_, err := output.Write([]byte(jobTimeoutMessage))
+	mu.Lock()
+	timedOut, timeoutMsg := jobTimedOut, jobTimeoutMessage
+	memExceeded, memMsg := memLimitExceeded, memLimitExceededMessage
+	mu.Unlock()
+
+	if timedOut {
+		_, err := output.Write([]byte(timeoutMsg))
 		if err != nil {
 			log.Printf("Error writing output on timeout event: %v", err)
 		}
 	}
 
-	if memLimitExceeded {
-		_, err := output.Write([]byte(memLimitExceededMessage))
+	if memExceeded {
+		_, err := output.Write([]byte(memMsg))
 		if err != nil {
 			log.Printf("Error writing output on memory limit exceeded event: %v", err)
 		}
