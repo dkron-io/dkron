@@ -889,11 +889,22 @@ func (s *Store) computeStatus(jobName string, exGroup int64, tx *buntdb.Tx) (str
 		}
 	}
 
+	// Only the last attempt of each node counts toward the group status. A node
+	// that fails and then succeeds on a retry counts as a success.
+	lastAttempts := make(map[string]*Execution, len(executions))
+	for _, ex := range executions {
+		prev, ok := lastAttempts[ex.NodeName]
+		if !ok || ex.Attempt > prev.Attempt ||
+			(ex.Attempt == prev.Attempt && ex.StartedAt.After(prev.StartedAt)) {
+			lastAttempts[ex.NodeName] = ex
+		}
+	}
+
 	success := 0
 	failed := 0
 
 	var status string
-	for _, ex := range executions {
+	for _, ex := range lastAttempts {
 		if ex.Success {
 			success = success + 1
 		} else {
