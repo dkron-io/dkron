@@ -44,7 +44,7 @@ const SchemaExecutorConfigInput = ({ schema }: { schema: RJSFSchema }) => {
         validate: required(),
         defaultValue: {},
     });
-    const { clearErrors, setError, setValue, trigger } = useFormContext();
+    const { clearErrors, getValues, setError, setValue, trigger } = useFormContext();
     const formData = useMemo(
         () => toSchemaFormData(field.value, schema),
         [field.value, schema]
@@ -74,8 +74,11 @@ const SchemaExecutorConfigInput = ({ schema }: { schema: RJSFSchema }) => {
 
     useEffect(() => {
         clearExecutorConfigEditorError(setValue);
-        applyValidation((field.value ?? {}) as StringMap);
-    }, [schema]);
+        // The parent restores the selected executor's draft in a layout effect.
+        // Read after that update rather than validating the outgoing editor's
+        // field.value captured during this component's render.
+        applyValidation((getValues('executor_config') ?? {}) as StringMap);
+    }, [getValues, schema]);
 
     return (
         <Box sx={{ width: '100%' }}>
