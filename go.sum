@@ -227,8 +227,8 @@ github.com/gabriel-vasile/mimetype v1.4.16/go.mod h1:3oFFwxX8kTklZwzIl2aQEDZT0lK
 github.com/ghodss/yaml v1.0.0/go.mod h1:4dBDuWmgqj2HViK6kFavaiC9ZROes6MMH2rRYeMEF04=
 github.com/gin-contrib/cors v1.7.13 h1:GJCgMjnoaUnFRdf7nO5ZtZbVgcUPm8kVGCE8jYzFew4=
 github.com/gin-contrib/cors v1.7.13/go.mod h1:n0+Jvrf+Vu5q/TaFxxkdf56jECapXLuyFoBvkh+++XI=
-github.com/gin-contrib/expvar v1.0.9 h1:VdHgO5cPXttvNJzM+s8ogdUn7pcqWLdWhWG3J9d/Pvs=
-github.com/gin-contrib/expvar v1.0.9/go.mod h1:1VfMIOPDi/YKJwMxbM8Cx7i4GE/4Twl8sslAz7LxPuo=
+github.com/gin-contrib/expvar v1.0.10 h1:DpKqbDBadPCbnoNYOjymHK8Eig5Fg89tWilZo9r4Wg8=
+github.com/gin-contrib/expvar v1.0.10/go.mod h1:ofporWFjtByoUKeb0KmCT7Qxrs/VxDGmt+ksRYmmPZU=
 github.com/gin-contrib/sse v1.1.2 h1:MU2fgl1RrdYTMcgJLtz2kJF+vPg3xrqaaKfUUU18tCo=
 github.com/gin-contrib/sse v1.1.2/go.mod h1:QXzuVkA0YO7o/gun03UI1Q+FTI8ZV/n5t03kIQAI89s=
 github.com/gin-gonic/gin v1.13.0 h1:a8uvyImj3VM1vHlkAuJB8f4/pr9CnhLzMrtb2+k3pM8=
