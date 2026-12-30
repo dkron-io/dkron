@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -26,6 +27,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestConfigSchemaIncludesTLSOptions(t *testing.T) {
+	schema, err := (&HTTP{}).ConfigSchema()
+	assert.NoError(t, err)
+
+	var decoded struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	assert.NoError(t, json.Unmarshal([]byte(schema), &decoded))
+	for _, key := range []string{
+		"tlsNoVerifyPeer",
+		"tlsRootCAsFile",
+		"tlsCertificateFile",
+		"tlsCertificateKeyFile",
+	} {
+		assert.Contains(t, decoded.Properties, key)
+	}
+}
 
 func newTestServer() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
