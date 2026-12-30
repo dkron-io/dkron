@@ -313,6 +313,84 @@ func Test_computeStatus(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func Test_computeStatus_usesLastAttemptPerNode(t *testing.T) {
+	log := getTestLogger()
+	s, err := NewStore(log, otel.Tracer("test"))
+	require.NoError(t, err)
+
+	n := time.Now()
+	ctx := context.Background()
+
+	// A single node that fails and then succeeds on a retry.
+	_, err = s.SetExecution(ctx, &Execution{
+		JobName:    "test",
+		StartedAt:  n,
+		FinishedAt: n,
+		Success:    false,
+		Output:     "failed",
+		NodeName:   "testNode1",
+		Group:      5,
+		Attempt:    1,
+	})
+	require.NoError(t, err)
+	_, err = s.SetExecution(ctx, &Execution{
+		JobName:    "test",
+		StartedAt:  n.Add(10 * time.Millisecond),
+		FinishedAt: n.Add(10 * time.Millisecond),
+		Success:    true,
+		Output:     "succeeded",
+		NodeName:   "testNode1",
+		Group:      5,
+		Attempt:    2,
+	})
+	require.NoError(t, err)
+
+	// One node succeeds on a retry, the other fails its last attempt.
+	_, err = s.SetExecution(ctx, &Execution{
+		JobName:    "test",
+		StartedAt:  n.Add(20 * time.Millisecond),
+		FinishedAt: n.Add(20 * time.Millisecond),
+		Success:    false,
+		NodeName:   "testNode1",
+		Group:      6,
+		Attempt:    1,
+	})
+	require.NoError(t, err)
+	_, err = s.SetExecution(ctx, &Execution{
+		JobName:    "test",
+		StartedAt:  n.Add(30 * time.Millisecond),
+		FinishedAt: n.Add(30 * time.Millisecond),
+		Success:    true,
+		NodeName:   "testNode1",
+		Group:      6,
+		Attempt:    2,
+	})
+	require.NoError(t, err)
+	_, err = s.SetExecution(ctx, &Execution{
+		JobName:    "test",
+		StartedAt:  n.Add(20 * time.Millisecond),
+		FinishedAt: n.Add(20 * time.Millisecond),
+		Success:    false,
+		NodeName:   "testNode2",
+		Group:      6,
+		Attempt:    1,
+	})
+	require.NoError(t, err)
+
+	err = s.db.View(func(tx *buntdb.Tx) error {
+		status, err := s.computeStatus("test", 5, tx)
+		require.NoError(t, err)
+		assert.Equal(t, StatusSuccess, status)
+
+		status, err = s.computeStatus("test", 6, tx)
+		require.NoError(t, err)
+		assert.Equal(t, StatusPartiallyFailed, status)
+
+		return nil
+	})
+	require.NoError(t, err)
+}
+
 func TestStore_GetRunningExecutions(t *testing.T) {
 	log := getTestLogger()
 	s, err := NewStore(log, otel.Tracer("test"))
